@@ -285,6 +285,7 @@ pub enum PeerMisbehaved {
     PskExtensionWithMismatchedIdsAndBinders,
     RefusedToFollowHelloRetryRequest,
     RejectedEarlyDataInterleavedWithHandshakeMessage,
+    QuicTransportParametersDifferedOnRetry,
     ResumptionAttemptedWithVariedEms,
     ResumptionOfferedWithVariedCipherSuite,
     ResumptionOfferedWithVariedEms,

@@ -121,18 +121,18 @@ mod client_hello {
         fn attempt_tls13_ticket_decryption(
             &mut self,
             ticket: &[u8],
+            original_quic_version: Option<crate::quic::Version>,
         ) -> Option<persist::ServerSessionValue> {
-            if self.config.ticketer.enabled() {
-                self.config
-                    .ticketer
-                    .decrypt(ticket)
-                    .and_then(|plain| persist::ServerSessionValue::read_bytes(&plain).ok())
+            let plain = if self.config.ticketer.enabled() {
+                self.config.ticketer.decrypt(ticket)?
             } else {
-                self.config
-                    .session_storage
-                    .take(ticket)
-                    .and_then(|plain| persist::ServerSessionValue::read_bytes(&plain).ok())
-            }
+                self.config.session_storage.take(ticket)?
+            };
+            let encoded = match original_quic_version {
+                Some(version) => plain.strip_prefix(&version.ticket_marker())?,
+                None => plain.as_slice(),
+            };
+            persist::ServerSessionValue::read_bytes(encoded).ok()
         }
 
         pub(in crate::server) fn handle_client_hello(
@@ -216,6 +216,36 @@ mod client_hello {
                         PeerMisbehaved::MissingPskExtensionInSecondClientHello,
                     ));
                 }
+            }
+
+            #[cfg(feature = "std")]
+            if let Some(select) = cx.common.quic.version_selector.take() {
+                let Some(params) = &client_hello.transport_parameters else {
+                    return Err(cx
+                        .common
+                        .missing_extension(PeerMisbehaved::MissingQuicTransportParameters));
+                };
+                let (version, reply) = select(params.bytes())?;
+                if !cx.common.quic.original_version.is_compatible_with(version) {
+                    return Err(Error::General("unsupported QUIC version transition".into()));
+                }
+                cx.common.quic.version = version;
+                cx.common.quic.version_selected = true;
+                cx.common.quic.params = Some(params.bytes().to_vec());
+                self.extra_exts.transport_parameters = Some(
+                    crate::msgs::handshake::TransportParameters::Quic(Payload::new(reply)),
+                );
+            } else if cx.common.quic.version_selected
+                && client_hello
+                    .transport_parameters
+                    .as_ref()
+                    .map(Payload::bytes)
+                    != cx.common.quic.params.as_deref()
+            {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::QuicTransportParametersDifferedOnRetry,
+                ));
             }
 
             // See if there is a KeyShare for the selected kx group.
@@ -309,7 +339,12 @@ mod client_hello {
 
                 for (i, psk_id) in psk_offer.identities.iter().enumerate() {
                     let maybe_resume_data = self
-                        .attempt_tls13_ticket_decryption(&psk_id.identity.0)
+                        .attempt_tls13_ticket_decryption(
+                            &psk_id.identity.0,
+                            cx.common
+                                .is_quic()
+                                .then_some(cx.common.quic.original_version),
+                        )
                         .map(|resumedata| {
                             resumedata.set_freshness(psk_id.obfuscated_ticket_age, now)
                         })
@@ -1339,8 +1374,15 @@ impl ExpectFinished {
 
         let now = config.current_time()?;
 
-        let plain =
+        let session =
             get_server_session_value(suite, resumption, cx, &nonce, now, age_add).get_encoding();
+        let plain = if cx.common.is_quic() {
+            let mut versioned = cx.common.quic.version.ticket_marker().to_vec();
+            versioned.extend_from_slice(&session);
+            versioned
+        } else {
+            session
+        };
 
         let stateless = config.ticketer.enabled();
         let (ticket, lifetime) = if stateless {

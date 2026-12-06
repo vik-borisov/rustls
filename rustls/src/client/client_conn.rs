@@ -426,6 +426,11 @@ impl ClientConfig {
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>), which is returned
     /// on success. These are the same checks made when creating a QUIC client connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
+        self.check_quic_tls_version()?;
+        self.provider.quic_initial()
+    }
+
+    pub(crate) fn check_quic_tls_version(&self) -> Result<(), Error> {
         if !self
             .versions
             .contains(ProtocolVersion::TLSv1_3)
@@ -435,7 +440,7 @@ impl ClientConfig {
             ));
         }
 
-        self.provider.quic_initial()
+        Ok(())
     }
 
     pub(super) fn needs_key_share(&self) -> bool {
@@ -495,6 +500,7 @@ pub struct Resumption {
 
     /// What mechanism is used for resuming a TLS 1.2 session.
     pub(super) tls12_resumption: Tls12Resumption,
+    session_store_enabled: bool,
 }
 
 impl Resumption {
@@ -507,6 +513,7 @@ impl Resumption {
         Self {
             store: Arc::new(super::handy::ClientSessionMemoryCache::new(num)),
             tls12_resumption: Tls12Resumption::SessionIdOrTickets,
+            session_store_enabled: num != 0,
         }
     }
 
@@ -517,6 +524,7 @@ impl Resumption {
         Self {
             store,
             tls12_resumption: Tls12Resumption::SessionIdOrTickets,
+            session_store_enabled: true,
         }
     }
 
@@ -525,7 +533,14 @@ impl Resumption {
         Self {
             store: Arc::new(NoClientSessionStorage),
             tls12_resumption: Tls12Resumption::Disabled,
+            session_store_enabled: false,
         }
+    }
+
+    /// Get the configured store for wrapping it with application-specific
+    /// session scoping, if session storage is enabled.
+    pub fn session_store(&self) -> Option<&Arc<dyn ClientSessionStore>> {
+        self.session_store_enabled.then_some(&self.store)
     }
 
     /// Configure whether TLS 1.2 sessions may be resumed, and by what mechanism.

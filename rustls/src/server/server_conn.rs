@@ -558,21 +558,30 @@ impl ServerConfig {
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>). These are the
     /// same checks made when creating a QUIC server connection.
     pub fn quic_initial_suite(&self) -> Result<quic::Suite, Error> {
+        self.check_quic_tls_version()?;
+        let suite = self.provider.quic_initial()?;
+        self.check_quic_early_data()?;
+        Ok(suite)
+    }
+
+    pub(crate) fn check_quic_tls_version(&self) -> Result<(), Error> {
         if !self.supports_version(ProtocolVersion::TLSv1_3, Protocol::Quic) {
             return Err(Error::General(
                 "TLS 1.3 support is required for QUIC".into(),
             ));
         }
 
-        let suite = self.provider.quic_initial()?;
+        Ok(())
+    }
 
+    pub(crate) fn check_quic_early_data(&self) -> Result<(), Error> {
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
             return Err(Error::General(
                 "QUIC sessions must set a max early data of 0 or 2^32-1".into(),
             ));
         }
 
-        Ok(suite)
+        Ok(())
     }
 
     /// Return `true` if connections made with this `ServerConfig` will
